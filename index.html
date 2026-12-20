@@ -1,0 +1,1224 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Cherry Jell-O Pool — Interactive Three.js Demo</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><rect width='16' height='16' rx='4' fill='%23c8102e'/></svg>" />
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: #1a0608;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    }
+    canvas {
+      display: block;
+      width: 100%;
+      height: 100%;
+      touch-action: none;
+    }
+    .hud {
+      position: fixed;
+      left: 18px;
+      bottom: 18px;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 8px 14px;
+      border-radius: 999px;
+      background: rgba(20, 8, 10, 0.56);
+      backdrop-filter: blur(10px);
+      -webkit-backdrop-filter: blur(10px);
+      border: 1px solid rgba(255, 255, 255, 0.16);
+      color: rgba(255, 245, 245, 0.92);
+      font-size: 12px;
+      letter-spacing: 0.01em;
+      user-select: none;
+      z-index: 10;
+    }
+    .hud button {
+      border: 1px solid rgba(255, 190, 190, 0.35);
+      background: rgba(190, 20, 38, 0.55);
+      color: #fff;
+      font-size: 11px;
+      font-weight: 600;
+      padding: 5px 11px;
+      border-radius: 999px;
+      cursor: pointer;
+      transition: background 0.15s ease, transform 0.1s ease;
+    }
+    .hud button:hover { background: rgba(220, 28, 48, 0.8); }
+    .hud button:active { transform: scale(0.96); }
+    body.showcase .hud { display: none !important; }
+    body.showcase, body.showcase canvas { cursor: none !important; }
+  </style>
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "./vendor/three/build/three.module.js",
+        "three/addons/": "./vendor/three/examples/jsm/"
+      }
+    }
+  </script>
+</head>
+<body>
+  <div class="hud" id="hud">
+    <span>Click or drag gel to poke · Orbit outside pool or right-drag · Scroll to zoom</span>
+    <button id="btn-drop" type="button">Big Wobble</button>
+    <button id="btn-reset" type="button">Reset</button>
+  </div>
+
+  <script type="module">
+    import * as THREE from 'three';
+    import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+
+    // -------------------------------------------------------------------------
+    // Mode Detection
+    // -------------------------------------------------------------------------
+    const params = new URLSearchParams(window.location.search);
+    const IS_SHOWCASE = params.get('showcase') === '1';
+    if (IS_SHOWCASE) document.body.classList.add('showcase');
+
+    // -------------------------------------------------------------------------
+    // Pool Geometry Constants (meters)
+    // -------------------------------------------------------------------------
+    const POOL_L = 10.0;        // X: -5.0 to +5.0
+    const POOL_W = 5.4;         // Z: -2.7 to +2.7
+    const HALF_L = POOL_L * 0.5;
+    const HALF_W = POOL_W * 0.5;
+    const POOL_D = 1.65;        // Floor at y = -1.65, gel rest surface at y = 0.0
+    const DECK_Y = 0.16;        // Top of deck slab
+    const COPING_H = 0.055;     // Bullnose coping thickness
+    const COPING_W = 0.38;      // Coping slab width
+    const COPING_OVERHANG = 0.045;
+
+    // Afternoon sun direction (low ~20° elevation from far -X, -Z corner for backlit ruby finale)
+    const SUN_DIR = new THREE.Vector3(-0.72, 0.34, -0.60).normalize();
+
+    // -------------------------------------------------------------------------
+    // Renderer & Scene
+    // -------------------------------------------------------------------------
+    const renderer = new THREE.WebGLRenderer({
+      antialias: true,
+      powerPreference: 'high-performance',
+      preserveDrawingBuffer: true
+    });
+    renderer.setPixelRatio(IS_SHOWCASE ? 1 : Math.min(window.devicePixelRatio || 1, 2));
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    renderer.shadowMap.enabled = true;
+    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = 1.02;
+    renderer.outputColorSpace = THREE.SRGBColorSpace;
+    document.body.appendChild(renderer.domElement);
+
+    const scene = new THREE.Scene();
+    scene.fog = new THREE.FogExp2(0xf0dfd2, 0.011);
+
+    const camera = new THREE.PerspectiveCamera(42, window.innerWidth / window.innerHeight, 0.08, 120);
+    camera.position.set(6.4, 3.3, 6.2);
+
+    const controls = new OrbitControls(camera, renderer.domElement);
+    controls.enableDamping = true;
+    controls.dampingFactor = 0.06;
+    controls.target.set(0, -0.15, 0);
+    controls.minDistance = 1.8;
+    controls.maxDistance = 18.0;
+    controls.maxPolarAngle = Math.PI * 0.492;
+    controls.enabled = !IS_SHOWCASE;
+    controls.update();
+
+    // -------------------------------------------------------------------------
+    // Procedural Canvas Textures (Crisp Porcelain Tiles, Cobalt Band, Travertine)
+    // -------------------------------------------------------------------------
+    function makeMosaicTileTexture() {
+      const size = 512;
+      const c = document.createElement('canvas');
+      c.width = c.height = size;
+      const ctx = c.getContext('2d');
+
+      // Grout base
+      ctx.fillStyle = '#c8d6dc';
+      ctx.fillRect(0, 0, size, size);
+
+      const cells = 8;
+      const step = size / cells;
+      const grout = 3;
+
+      let seed = 4219;
+      const rand = () => {
+        seed = (seed * 1664525 + 1013904223) >>> 0;
+        return seed / 4294967296;
+      };
+
+      for (let j = 0; j < cells; j++) {
+        for (let i = 0; i < cells; i++) {
+          const x = i * step + grout * 0.5;
+          const y = j * step + grout * 0.5;
+          const w = step - grout;
+          const h = step - grout;
+
+          // Subtle Mediterranean aqua-white ceramic tile variance
+          const v = rand();
+          const r = Math.round(218 + (v - 0.5) * 18);
+          const g = Math.round(238 + (v - 0.5) * 14);
+          const b = Math.round(246 + (v - 0.5) * 10);
+          ctx.fillStyle = `rgb(${r},${g},${b})`;
+          ctx.fillRect(x, y, w, h);
+
+          // Inner glaze bevel highlight
+          const grad = ctx.createLinearGradient(x, y, x + w, y + h);
+          grad.addColorStop(0, 'rgba(255,255,255,0.28)');
+          grad.addColorStop(0.5, 'rgba(255,255,255,0.0)');
+          grad.addColorStop(1, 'rgba(120,165,190,0.16)');
+          ctx.fillStyle = grad;
+          ctx.fillRect(x, y, w, h);
+        }
+      }
+
+      const tex = new THREE.CanvasTexture(c);
+      tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+      tex.colorSpace = THREE.SRGBColorSpace;
+      tex.anisotropy = 8;
+      return tex;
+    }
+
+    function makeWaterlineTileTexture() {
+      const w = 512, h = 128;
+      const c = document.createElement('canvas');
+      c.width = w; c.height = h;
+      const ctx = c.getContext('2d');
+      ctx.fillStyle = '#0e2845';
+      ctx.fillRect(0, 0, w, h);
+
+      const cols = 16, rows = 4;
+      const cw = w / cols, ch = h / rows;
+      let seed = 9001;
+      const rand = () => {
+        seed = (seed * 1664525 + 1013904223) >>> 0;
+        return seed / 4294967296;
+      };
+      for (let j = 0; j < rows; j++) {
+        for (let i = 0; i < cols; i++) {
+          const v = rand();
+          const r = Math.round(22 + v * 28);
+          const g = Math.round(68 + v * 46);
+          const b = Math.round(135 + v * 58);
+          ctx.fillStyle = `rgb(${r},${g},${b})`;
+          ctx.fillRect(i * cw + 1.5, j * ch + 1.5, cw - 3, ch - 3);
+          const grad = ctx.createLinearGradient(i * cw, j * ch, (i + 1) * cw, (j + 1) * ch);
+          grad.addColorStop(0, 'rgba(180,225,255,0.22)');
+          grad.addColorStop(1, 'rgba(5,18,45,0.24)');
+          ctx.fillStyle = grad;
+          ctx.fillRect(i * cw + 1.5, j * ch + 1.5, cw - 3, ch - 3);
+        }
+      }
+      const tex = new THREE.CanvasTexture(c);
+      tex.wrapS = THREE.RepeatWrapping;
+      tex.wrapT = THREE.ClampToEdgeWrapping;
+      tex.repeat.set(8, 1);
+      tex.colorSpace = THREE.SRGBColorSpace;
+      tex.anisotropy = 8;
+      return tex;
+    }
+
+    function makeTravertineTexture(isBump = false) {
+      const size = 1024;
+      const c = document.createElement('canvas');
+      c.width = c.height = size;
+      const ctx = c.getContext('2d');
+
+      ctx.fillStyle = isBump ? '#404040' : '#cabba4';
+      ctx.fillRect(0, 0, size, size);
+
+      const cols = 4, rows = 4;
+      const pw = size / cols, ph = size / rows;
+      let seed = 1337;
+      const rand = () => {
+        seed = (seed * 1664525 + 1013904223) >>> 0;
+        return seed / 4294967296;
+      };
+
+      for (let j = 0; j < rows; j++) {
+        const offset = (j % 2) * (pw * 0.5);
+        for (let i = -1; i <= cols; i++) {
+          const x = i * pw + offset;
+          const y = j * ph;
+          const v = rand();
+          if (!isBump) {
+            const r = Math.round(212 + (v - 0.5) * 20);
+            const g = Math.round(198 + (v - 0.5) * 18);
+            const b = Math.round(176 + (v - 0.5) * 16);
+            ctx.fillStyle = `rgb(${r},${g},${b})`;
+            ctx.fillRect(x + 3, y + 3, pw - 6, ph - 6);
+
+            // Soft mineral veining
+            for (let k = 0; k < 28; k++) {
+              const vx = x + 6 + rand() * (pw - 12);
+              const vy = y + 6 + rand() * (ph - 12);
+              const vw = 25 + rand() * 90;
+              const vh = 2 + rand() * 6;
+              ctx.fillStyle = rand() > 0.45 ? 'rgba(175,155,130,0.14)' : 'rgba(242,235,222,0.16)';
+              ctx.fillRect(vx, vy, Math.min(vw, x + pw - 6 - vx), vh);
+            }
+            // Tiny travertine pores
+            for (let k = 0; k < 65; k++) {
+              ctx.fillStyle = 'rgba(128,110,88,0.16)';
+              ctx.fillRect(x + 6 + rand() * (pw - 12), y + 6 + rand() * (ph - 12), 2 + rand() * 4, 1 + rand() * 2);
+            }
+          } else {
+            ctx.fillStyle = '#c8c8c8';
+            ctx.fillRect(x + 3, y + 3, pw - 6, ph - 6);
+            for (let k = 0; k < 120; k++) {
+              ctx.fillStyle = rand() > 0.5 ? '#aeaeae' : '#dcdcdc';
+              ctx.fillRect(x + 6 + rand() * (pw - 12), y + 6 + rand() * (ph - 12), 3 + rand() * 10, 1 + rand() * 3);
+            }
+          }
+        }
+      }
+
+      const tex = new THREE.CanvasTexture(c);
+      tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+      tex.repeat.set(5, 5);
+      if (!isBump) tex.colorSpace = THREE.SRGBColorSpace;
+      tex.anisotropy = 8;
+      return tex;
+    }
+
+    const tileTex = makeMosaicTileTexture();
+    const waterlineTex = makeWaterlineTileTexture();
+    const travertineTex = makeTravertineTexture(false);
+    const travertineBump = makeTravertineTexture(true);
+
+    // -------------------------------------------------------------------------
+    // Lighting & Sunlit Mediterranean Sky Dome
+    // -------------------------------------------------------------------------
+    const skyGeo = new THREE.SphereGeometry(85, 48, 32);
+    const skyMat = new THREE.ShaderMaterial({
+      side: THREE.BackSide,
+      depthWrite: false,
+      uniforms: {
+        uSunDir: { value: SUN_DIR.clone() }
+      },
+      vertexShader: /* glsl */ `
+        varying vec3 vWorldDir;
+        void main() {
+          vec4 wp = modelMatrix * vec4(position, 1.0);
+          vWorldDir = normalize(position);
+          gl_Position = projectionMatrix * viewMatrix * wp;
+        }
+      `,
+      fragmentShader: /* glsl */ `
+        uniform vec3 uSunDir;
+        varying vec3 vWorldDir;
+        void main() {
+          vec3 d = normalize(vWorldDir);
+          float h = clamp(d.y, 0.0, 1.0);
+          vec3 zenith = vec3(0.18, 0.44, 0.85);
+          vec3 midSky = vec3(0.49, 0.72, 0.96);
+          vec3 horizon = vec3(0.96, 0.88, 0.79);
+          vec3 col = mix(horizon, midSky, pow(h, 0.42));
+          col = mix(col, zenith, pow(h, 1.35));
+
+          // Golden-hour solar scattering halo
+          float sunAmt = max(dot(d, uSunDir), 0.0);
+          col += vec3(1.0, 0.72, 0.44) * pow(sunAmt, 6.0) * 0.42;
+          col += vec3(1.0, 0.91, 0.76) * pow(sunAmt, 90.0) * 1.4;
+          col += vec3(1.0, 0.98, 0.92) * smoothstep(0.9985, 0.9996, sunAmt) * 5.0;
+
+          // Subtle ground hemisphere bounce
+          if (d.y < 0.0) {
+            col = mix(horizon * 0.85, vec3(0.62, 0.56, 0.49), clamp(-d.y * 4.0, 0.0, 1.0));
+          }
+          gl_FragColor = vec4(col, 1.0);
+        }
+      `
+    });
+    scene.add(new THREE.Mesh(skyGeo, skyMat));
+
+    // Directional Sun Light (warm afternoon key)
+    const sunLight = new THREE.DirectionalLight(0xfff1dc, 3.15);
+    sunLight.position.copy(SUN_DIR).multiplyScalar(22);
+    sunLight.castShadow = true;
+    sunLight.shadow.mapSize.set(2048, 2048);
+    sunLight.shadow.camera.near = 2;
+    sunLight.shadow.camera.far = 48;
+    const sc = 12.0;
+    sunLight.shadow.camera.left = -sc;
+    sunLight.shadow.camera.right = sc;
+    sunLight.shadow.camera.top = sc;
+    sunLight.shadow.camera.bottom = -sc;
+    sunLight.shadow.bias = -0.0008;
+    sunLight.shadow.normalBias = 0.045;
+    scene.add(sunLight);
+
+    // Sky/ground hemisphere fill
+    const hemiLight = new THREE.HemisphereLight(0x9ecaff, 0xd8c3aa, 0.95);
+    scene.add(hemiLight);
+
+    // Soft cherry bounce fill right above the gel surface onto the underside of the coping lip
+    const redBounce = new THREE.PointLight(0xd91128, 2.2, 12, 1.6);
+    redBounce.position.set(0, 0.25, 0);
+    scene.add(redBounce);
+
+    // -------------------------------------------------------------------------
+    // Sunlit Pool Deck, Travertine Coping, Waterline Band & Environment Props
+    // -------------------------------------------------------------------------
+    const deckMat = new THREE.MeshStandardMaterial({
+      map: travertineTex,
+      bumpMap: travertineBump,
+      bumpScale: 0.014,
+      roughness: 0.78,
+      metalness: 0.02
+    });
+
+    const copingMat = new THREE.MeshStandardMaterial({
+      color: 0xe6dac7,
+      bumpMap: travertineBump,
+      bumpScale: 0.008,
+      roughness: 0.62,
+      metalness: 0.02
+    });
+
+    // Build 4 deck aprons around the pool opening
+    const deckSpan = 16.0;
+    function addDeckSlab(w, d, x, z) {
+      const mesh = new THREE.Mesh(new THREE.BoxGeometry(w, 0.36, d), deckMat);
+      mesh.position.set(x, DECK_Y - 0.18, z);
+      mesh.receiveShadow = true;
+      scene.add(mesh);
+    }
+    addDeckSlab(deckSpan * 2 + POOL_L, deckSpan, 0, -(HALF_W + deckSpan * 0.5));
+    addDeckSlab(deckSpan * 2 + POOL_L, deckSpan, 0, HALF_W + deckSpan * 0.5);
+    addDeckSlab(deckSpan, POOL_W, -(HALF_L + deckSpan * 0.5), 0);
+    addDeckSlab(deckSpan, POOL_W, HALF_L + deckSpan * 0.5, 0);
+
+    // Travertine bullnose coping rim overhanging the pool edge
+    function addCoping(w, d, x, z) {
+      const mesh = new THREE.Mesh(new THREE.BoxGeometry(w, COPING_H, d), copingMat);
+      mesh.position.set(x, DECK_Y + COPING_H * 0.5, z);
+      mesh.castShadow = true;
+      mesh.receiveShadow = true;
+      scene.add(mesh);
+    }
+    const cLenX = POOL_L + (COPING_W - COPING_OVERHANG) * 2;
+    addCoping(cLenX, COPING_W, 0, -(HALF_W + COPING_W * 0.5 - COPING_OVERHANG));
+    addCoping(cLenX, COPING_W, 0, HALF_W + COPING_W * 0.5 - COPING_OVERHANG);
+    addCoping(COPING_W, POOL_W - COPING_OVERHANG * 2, -(HALF_L + COPING_W * 0.5 - COPING_OVERHANG), 0);
+    addCoping(COPING_W, POOL_W - COPING_OVERHANG * 2, HALF_L + COPING_W * 0.5 - COPING_OVERHANG, 0);
+
+    // Visible upper cobalt-blue waterline tile band (above gel rest line up to deck)
+    const wallBandH = DECK_Y + 0.04 - (-0.32); // extends slightly below rest line so no gaps during dips
+    const waterlineMat = new THREE.MeshStandardMaterial({
+      map: waterlineTex,
+      roughness: 0.14,
+      metalness: 0.08
+    });
+    function addWaterlineWall(len, x, z, rotY) {
+      const geo = new THREE.PlaneGeometry(len, wallBandH);
+      const texClone = waterlineTex.clone();
+      texClone.needsUpdate = true;
+      texClone.repeat.set(Math.max(1, len / 1.25), 1);
+      const mat = new THREE.MeshStandardMaterial({
+        map: texClone,
+        roughness: 0.16,
+        metalness: 0.08
+      });
+      const m = new THREE.Mesh(geo, mat);
+      m.position.set(x, DECK_Y - wallBandH * 0.5 + 0.01, z);
+      m.rotation.y = rotY;
+      m.receiveShadow = true;
+      scene.add(m);
+    }
+    addWaterlineWall(POOL_L, 0, -HALF_W + 0.002, 0);
+    addWaterlineWall(POOL_L, 0, HALF_W - 0.002, Math.PI);
+    addWaterlineWall(POOL_W, -HALF_L + 0.002, 0, Math.PI * 0.5);
+    addWaterlineWall(POOL_W, HALF_L - 0.002, 0, -Math.PI * 0.5);
+
+    // Stainless-steel pool ladder (right-front edge for instant scale cue)
+    const chromeMat = new THREE.MeshStandardMaterial({
+      color: 0xdde5ec,
+      metalness: 0.42,
+      roughness: 0.16
+    });
+    function buildLadderRail(zOff) {
+      const curve = new THREE.CatmullRomCurve3([
+        new THREE.Vector3(HALF_L + 0.42, DECK_Y + COPING_H, zOff),
+        new THREE.Vector3(HALF_L + 0.42, DECK_Y + 0.72, zOff),
+        new THREE.Vector3(HALF_L + 0.22, DECK_Y + 0.90, zOff),
+        new THREE.Vector3(HALF_L - 0.10, DECK_Y + 0.80, zOff),
+        new THREE.Vector3(HALF_L - 0.18, 0.32, zOff),
+        new THREE.Vector3(HALF_L - 0.18, -0.45, zOff)
+      ]);
+      const tube = new THREE.Mesh(new THREE.TubeGeometry(curve, 36, 0.024, 12, false), chromeMat);
+      tube.castShadow = true;
+      scene.add(tube);
+
+      // Deck escutcheon ring
+      const plate = new THREE.Mesh(new THREE.CylinderGeometry(0.065, 0.075, 0.02, 16), chromeMat);
+      plate.position.set(HALF_L + 0.42, DECK_Y + COPING_H + 0.008, zOff);
+      scene.add(plate);
+    }
+    buildLadderRail(-0.34);
+    buildLadderRail(0.34);
+
+    // Subtle sunlit Mediterranean courtyard low walls & loungers (keeps bright blue sky visible!)
+    const stuccoMat = new THREE.MeshStandardMaterial({
+      color: 0xf6ece0,
+      roughness: 0.92,
+      metalness: 0.0
+    });
+    // Clean L-corner courtyard walls (meet neatly without crossing!)
+    const backWall = new THREE.Mesh(new THREE.BoxGeometry(36.2, 1.05, 0.45), stuccoMat);
+    backWall.position.set(3.9, DECK_Y + 0.525, -10.8);
+    backWall.receiveShadow = true;
+    scene.add(backWall);
+
+    const sideWall = new THREE.Mesh(new THREE.BoxGeometry(0.45, 1.05, 29.8), stuccoMat);
+    sideWall.position.set(-14.2, DECK_Y + 0.525, 4.1);
+    sideWall.receiveShadow = true;
+    scene.add(sideWall);
+
+    // Subtle coping cap on the low garden wall
+    const capMat = new THREE.MeshStandardMaterial({ color: 0xe6d9c7, roughness: 0.72 });
+    const backCap = new THREE.Mesh(new THREE.BoxGeometry(36.4, 0.08, 0.56), capMat);
+    backCap.position.set(3.9, DECK_Y + 1.09, -10.8);
+    scene.add(backCap);
+    const sideCap = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.08, 30.0), capMat);
+    sideCap.position.set(-14.2, DECK_Y + 1.09, 4.1);
+    scene.add(sideCap);
+
+    // Subtle sun lounger silhouettes on the far patio edge for realistic scale
+    function addLounger(x, z, rotY) {
+      const g = new THREE.Group();
+      const frame = new THREE.Mesh(
+        new THREE.BoxGeometry(0.76, 0.14, 1.92),
+        new THREE.MeshStandardMaterial({ color: 0xf4eee6, roughness: 0.65 })
+      );
+      frame.position.y = 0.24;
+      frame.castShadow = true;
+      frame.receiveShadow = true;
+      g.add(frame);
+
+      const back = new THREE.Mesh(
+        new THREE.BoxGeometry(0.74, 0.09, 0.68),
+        new THREE.MeshStandardMaterial({ color: 0xe6ddd1, roughness: 0.78 })
+      );
+      back.position.set(0, 0.46, -0.78);
+      back.rotation.x = 0.56;
+      back.castShadow = true;
+      g.add(back);
+
+      for (const lx of [-0.3, 0.3]) {
+        for (const lz of [-0.75, 0.75]) {
+          const leg = new THREE.Mesh(
+            new THREE.BoxGeometry(0.06, 0.2, 0.06),
+            new THREE.MeshStandardMaterial({ color: 0x6b5c4e, roughness: 0.7 })
+          );
+          leg.position.set(lx, 0.1, lz);
+          leg.castShadow = true;
+          g.add(leg);
+        }
+      }
+      g.position.set(x, DECK_Y, z);
+      g.rotation.y = rotY;
+      scene.add(g);
+    }
+    addLounger(-2.2, -5.8, 0.05);
+    addLounger(-0.85, -5.8, -0.04);
+    addLounger(0.85, -5.8, 0.02);
+
+    // Soft distant cypress / olive foliage positioned cleanly behind the garden wall
+    const leafMatDark = new THREE.MeshStandardMaterial({ color: 0x455f39, roughness: 0.88 });
+    const leafMatLight = new THREE.MeshStandardMaterial({ color: 0x5c774a, roughness: 0.84 });
+    const shrubCoords = [
+      [-8.5, -12.6, 1.35], [-5.2, -13.1, 1.15], [-1.8, -12.8, 1.4],
+      [2.2, -12.7, 1.25], [5.8, -13.0, 1.3], [9.2, -12.5, 1.2]
+    ];
+    for (let i = 0; i < shrubCoords.length; i++) {
+      const [bx, bz, s] = shrubCoords[i];
+      const cluster = new THREE.Group();
+      for (let k = 0; k < 3; k++) {
+        const puff = new THREE.Mesh(
+          new THREE.IcosahedronGeometry(0.75 * s, 2),
+          k % 2 === 0 ? leafMatDark : leafMatLight
+        );
+        puff.position.set((k - 1) * 0.55 * s, 0.15 * (k % 2) * s, (k - 1) * 0.15);
+        puff.scale.set(1.15, 0.85, 0.95);
+        cluster.add(puff);
+      }
+      cluster.position.set(bx, DECK_Y + 1.25, bz);
+      scene.add(cluster);
+    }
+
+    // -------------------------------------------------------------------------
+    // Viscoelastic Gelatin Physics Simulation (Biharmonic Kelvin-Voigt Solid!)
+    // -------------------------------------------------------------------------
+    const NX = 96;
+    const NZ = 52;
+    const N = NX * NZ;
+    const DX = POOL_L / (NX - 1);
+    const DZ = POOL_W / (NZ - 1);
+    const INV_DX2 = 1.0 / (DX * DX);
+    const INV_DZ2 = 1.0 / (DZ * DZ);
+
+    let h = new Float32Array(N);      // vertical surface height
+    let v = new Float32Array(N);      // vertical velocity
+    let lap = new Float32Array(N);    // Laplacian(h)
+    let lapV = new Float32Array(N);   // Laplacian(v)
+
+    // Global whole-mass horizontal shear/slosh mode (moves top slab sideways!)
+    let sx = 0, sz = 0, vsx = 0, vsz = 0;
+
+    function idx(i, j) { return j * NX + i; }
+
+    function resetPhysics() {
+      h.fill(0);
+      v.fill(0);
+      lap.fill(0);
+      lapV.fill(0);
+      sx = sz = vsx = vsz = 0;
+    }
+
+    // Inject a broad, smooth, gelatinous poke impulse (never a sharp water splash!)
+    function pokeGel(wx, wz, strength = 1.0, radius = 0.92, isDent = true) {
+      const inv2R2 = 1.0 / (2.0 * radius * radius);
+      const sign = isDent ? -1.0 : 1.0;
+
+      for (let j = 0; j < NZ; j++) {
+        const z = -HALF_W + j * DZ;
+        const dz = z - wz;
+        for (let i = 0; i < NX; i++) {
+          const x = -HALF_L + i * DX;
+          const dx = x - wx;
+          const d2 = dx * dx + dz * dz;
+          if (d2 > radius * radius * 9.0) continue;
+
+          // Mexican-hat-ish subtle volume-conserving rim around the central dent
+          const g = Math.exp(-d2 * inv2R2);
+          const rim = (1.0 - d2 / (radius * radius * 1.85)) * g;
+          const k = idx(i, j);
+          h[k] += sign * 0.08 * strength * g;
+          v[k] += sign * 1.15 * strength * rim;
+        }
+      }
+
+      // Excite the whole-mass lateral shear mode based on poke offset from center
+      const nxOff = wx / HALF_L;
+      const nzOff = wz / HALF_W;
+      vsx += -nxOff * strength * 0.24;
+      vsz += -nzOff * strength * 0.20;
+    }
+
+    // Fixed-substep Kelvin-Voigt viscoelastic integration
+    function stepPhysics(dtTotal) {
+      const substeps = 8;
+      const dt = dtTotal / substeps;
+
+      // Tuned for a heavy, cohesive swimming-pool-sized block of cherry Jell-O:
+      const c2 = 13.8;        // Shear wave speed² (crosses 10m pool in ~2.7s -> heavy, slow bounce!)
+      const kappa = 0.24;     // Biharmonic bending stiffness (-κ ∇⁴h kills sharp water ripples!)
+      const omega0Sq = 3.1;   // Deep elastic foundation anchoring the slab to the floor
+      const nuKV = 0.16;      // Kelvin-Voigt internal viscous damping (high freq dies fast!)
+      const gamma = 0.135;    // Gentle global decay so the massive wobble lingers & settles gracefully
+
+      for (let s = 0; s < substeps; s++) {
+        // 1. Compute Laplacian(h) and Laplacian(v) with Neumann reflecting boundaries
+        for (let j = 0; j < NZ; j++) {
+          const jm = j > 0 ? j - 1 : 1;
+          const jp = j < NZ - 1 ? j + 1 : NZ - 2;
+          for (let i = 0; i < NX; i++) {
+            const im = i > 0 ? i - 1 : 1;
+            const ip = i < NX - 1 ? i + 1 : NX - 2;
+            const k = idx(i, j);
+            const hC = h[k];
+            const vC = v[k];
+            lap[k] = (h[idx(im, j)] - 2 * hC + h[idx(ip, j)]) * INV_DX2 +
+                     (h[idx(i, jm)] - 2 * hC + h[idx(i, jp)]) * INV_DZ2;
+            lapV[k] = (v[idx(im, j)] - 2 * vC + v[idx(ip, j)]) * INV_DX2 +
+                      (v[idx(i, jm)] - 2 * vC + v[idx(i, jp)]) * INV_DZ2;
+          }
+        }
+
+        // 2. Update velocities & heights (with biharmonic -κ∇⁴h & Kelvin-Voigt damping)
+        let meanH = 0;
+        for (let j = 0; j < NZ; j++) {
+          const jm = j > 0 ? j - 1 : 1;
+          const jp = j < NZ - 1 ? j + 1 : NZ - 2;
+          for (let i = 0; i < NX; i++) {
+            const im = i > 0 ? i - 1 : 1;
+            const ip = i < NX - 1 ? i + 1 : NX - 2;
+            const k = idx(i, j);
+            const lC = lap[k];
+            const biharmonic = (lap[idx(im, j)] - 2 * lC + lap[idx(ip, j)]) * INV_DX2 +
+                               (lap[idx(i, jm)] - 2 * lC + lap[idx(i, jp)]) * INV_DZ2;
+
+            const acc = c2 * lC - kappa * biharmonic - omega0Sq * h[k] + nuKV * lapV[k] - gamma * v[k];
+            let nv = v[k] + acc * dt;
+            // Safety clamp for extreme interactive drags
+            if (nv > 4.5) nv = 4.5;
+            else if (nv < -4.5) nv = -4.5;
+            v[k] = nv;
+            const nh = h[k] + nv * dt;
+            h[k] = nh > 0.42 ? 0.42 : (nh < -0.42 ? -0.42 : nh);
+            meanH += h[k];
+          }
+        }
+
+        // 3. Soft volume conservation (incompressible hydrogel ν ≈ 0.49)
+        meanH /= N;
+        const volPull = meanH * 0.22;
+        for (let k = 0; k < N; k++) h[k] -= volPull;
+
+        // 4. Whole-slab horizontal shear/slosh oscillator
+        const ax = -9.5 * sx - 0.55 * vsx;
+        const az = -11.2 * sz - 0.58 * vsz;
+        vsx += ax * dt;
+        vsz += az * dt;
+        sx += vsx * dt;
+        sz += vsz * dt;
+      }
+    }
+
+    // -------------------------------------------------------------------------
+    // Dynamic Jell-O Surface Mesh + Wet Meniscus Edge Skirt
+    // -------------------------------------------------------------------------
+    const gelGeo = new THREE.PlaneGeometry(POOL_L, POOL_W, NX - 1, NZ - 1);
+    gelGeo.rotateX(-Math.PI / 2);
+    const posAttr = gelGeo.attributes.position;
+    const normAttr = gelGeo.attributes.normal;
+    const restXZ = new Float32Array(N * 2);
+    for (let k = 0; k < N; k++) {
+      restXZ[k * 2] = posAttr.getX(k);
+      restXZ[k * 2 + 1] = posAttr.getZ(k);
+    }
+
+    // Reusable buffers for GPU data-texture heightfield (for crisp analytic caustics!)
+    const heightTexData = new Float32Array(N * 4);
+    const heightDataTex = new THREE.DataTexture(heightTexData, NX, NZ, THREE.RGBAFormat, THREE.FloatType);
+    heightDataTex.magFilter = THREE.LinearFilter;
+    heightDataTex.minFilter = THREE.LinearFilter;
+    heightDataTex.wrapS = THREE.ClampToEdgeWrapping;
+    heightDataTex.wrapT = THREE.ClampToEdgeWrapping;
+
+    function syncGelGeometry() {
+      for (let j = 0; j < NZ; j++) {
+        const jm = j > 0 ? j - 1 : 0;
+        const jp = j < NZ - 1 ? j + 1 : NZ - 1;
+        const wz = restXZ[idx(0, j) * 2 + 1];
+        const edgeMaskZ = Math.min(1.0, (HALF_W - Math.abs(wz)) / 0.55);
+
+        for (let i = 0; i < NX; i++) {
+          const im = i > 0 ? i - 1 : 0;
+          const ip = i < NX - 1 ? i + 1 : NX - 1;
+          const k = idx(i, j);
+          const wx = restXZ[k * 2];
+          const edgeMaskX = Math.min(1.0, (HALF_L - Math.abs(wx)) / 0.55);
+          const wallPin = Math.min(edgeMaskX, edgeMaskZ);
+          const smoothPin = wallPin * wallPin * (3.0 - 2.0 * wallPin);
+
+          const dhdx = (h[idx(ip, j)] - h[idx(im, j)]) / ((ip - im) * DX);
+          const dhdz = (h[idx(i, jp)] - h[idx(i, jm)]) / ((jp - jm) * DZ);
+
+          // Tiny concave capillary meniscus hugging the glazed tile wall
+          const distEdge = Math.min(HALF_L - Math.abs(wx), HALF_W - Math.abs(wz));
+          const meniscus = Math.exp(-distEdge * 22.0) * 0.022;
+
+          // Lateral elastic shear displacement (zero at walls so it never clips!)
+          const shearX = (sx * 0.52 - dhdx * 0.16) * smoothPin;
+          const shearZ = (sz * 0.52 - dhdz * 0.16) * smoothPin;
+
+          posAttr.setXYZ(k, wx + shearX, h[k] + meniscus, wz + shearZ);
+
+          // Normal vector
+          let nx = -dhdx;
+          let ny = 1.0;
+          let nz = -dhdz;
+          // Add slight meniscus tilt at perimeter
+          if (distEdge < 0.18) {
+            const mTilt = Math.exp(-distEdge * 22.0) * 0.48;
+            if (HALF_L - Math.abs(wx) < HALF_W - Math.abs(wz)) nx += Math.sign(wx) * -mTilt;
+            else nz += Math.sign(wz) * -mTilt;
+          }
+          const invLen = 1.0 / Math.hypot(nx, ny, nz);
+          nx *= invLen; ny *= invLen; nz *= invLen;
+          normAttr.setXYZ(k, nx, ny, nz);
+
+          // Store height + slopes in float texture for shader caustics & thickness
+          heightTexData[k * 4 + 0] = h[k];
+          heightTexData[k * 4 + 1] = nx;
+          heightTexData[k * 4 + 2] = nz;
+          heightTexData[k * 4 + 3] = 1.0;
+        }
+      }
+      posAttr.needsUpdate = true;
+      normAttr.needsUpdate = true;
+      heightDataTex.needsUpdate = true;
+    }
+
+    // -------------------------------------------------------------------------
+    // Hyperrealistic Cherry Jell-O ShaderMaterial
+    // (Ray-traced Refracted Pool Tiles + Caustics + Beer-Lambert Absorption +
+    //  Forward Subsurface Scattering + Suspended Bubbles + Glossy Clearcoat!)
+    // -------------------------------------------------------------------------
+    const gelMat = new THREE.ShaderMaterial({
+      uniforms: {
+        uSunDir: { value: SUN_DIR.clone() },
+        uTileTex: { value: tileTex },
+        uWaterlineTex: { value: waterlineTex },
+        uHeightTex: { value: heightDataTex },
+        uPoolHalf: { value: new THREE.Vector2(HALF_L, HALF_W) },
+        uPoolDepth: { value: POOL_D },
+        uShear: { value: new THREE.Vector2(0, 0) },
+        uTime: { value: 0.0 }
+      },
+      vertexShader: /* glsl */ `
+        varying vec3 vWorldPos;
+        varying vec3 vWorldNormal;
+        varying vec2 vUv;
+        void main() {
+          vUv = uv;
+          vec4 wp = modelMatrix * vec4(position, 1.0);
+          vWorldPos = wp.xyz;
+          vWorldNormal = normalize(mat3(modelMatrix) * normal);
+          gl_Position = projectionMatrix * viewMatrix * wp;
+        }
+      `,
+      fragmentShader: /* glsl */ `
+        precision highp float;
+
+        uniform vec3 uSunDir;
+        uniform sampler2D uTileTex;
+        uniform sampler2D uWaterlineTex;
+        uniform sampler2D uHeightTex;
+        uniform vec2 uPoolHalf;
+        uniform float uPoolDepth;
+        uniform vec2 uShear;
+        uniform float uTime;
+
+        varying vec3 vWorldPos;
+        varying vec3 vWorldNormal;
+        varying vec2 vUv;
+
+        // Sky dome reflection matching the scene sky shader (richer blue zenith, controlled sun peak)
+        vec3 evalSky(vec3 d) {
+          d = normalize(d);
+          float h = clamp(d.y, 0.0, 1.0);
+          vec3 zenith = vec3(0.10, 0.34, 0.78);
+          vec3 midSky = vec3(0.32, 0.62, 0.94);
+          vec3 horizon = vec3(0.86, 0.80, 0.76);
+          vec3 col = mix(horizon, midSky, pow(h, 0.36));
+          col = mix(col, zenith, pow(h, 1.25));
+
+          float sunAmt = max(dot(d, uSunDir), 0.0);
+          col += vec3(1.0, 0.65, 0.35) * pow(sunAmt, 14.0) * 0.28;
+          col += vec3(1.0, 0.88, 0.72) * pow(sunAmt, 160.0) * 0.85;
+          col += vec3(1.0, 0.96, 0.88) * smoothstep(0.9990, 0.9998, sunAmt) * 2.2;
+
+          // Subtle travertine coping / courtyard wall reflection near horizon
+          if (d.y < 0.06 && d.y > -0.15) {
+            float wallMask = smoothstep(0.06, -0.02, d.y);
+            vec3 trav = vec3(0.72, 0.66, 0.58);
+            col = mix(col, trav, wallMask * 0.35);
+          }
+          return col;
+        }
+
+        // Fast hash for sparse interior micro-bubbles
+        float hash31(vec3 p) {
+          p = fract(p * 0.1031);
+          p += dot(p, p.yzx + 33.33);
+          return fract((p.x + p.y) * p.z);
+        }
+
+        // Analytical GGX specular term for glossy wet gelatin clearcoat
+        float ggx(vec3 N, vec3 V, vec3 L, float rough) {
+          vec3 H = normalize(V + L);
+          float NoH = max(dot(N, H), 0.0);
+          float a = rough * rough;
+          float a2 = a * a;
+          float d = NoH * NoH * (a2 - 1.0) + 1.0;
+          return a2 / (3.14159265 * d * d + 1e-5);
+        }
+
+        // Compute submerged pool interior caustic intensity from wave curvature
+        float evalCaustic(vec2 poolPosXZ) {
+          vec2 uv = (poolPosXZ + uPoolHalf) / (2.0 * uPoolHalf);
+          uv = clamp(uv, 0.01, 0.99);
+          vec2 texel = vec2(1.0 / 96.0, 1.0 / 52.0);
+          float nxL = texture2D(uHeightTex, uv - vec2(texel.x, 0.0)).g;
+          float nxR = texture2D(uHeightTex, uv + vec2(texel.x, 0.0)).g;
+          float nzD = texture2D(uHeightTex, uv - vec2(0.0, texel.y)).b;
+          float nzU = texture2D(uHeightTex, uv + vec2(0.0, texel.y)).b;
+          float conv = -(nxR - nxL) * 6.2 - (nzU - nzD) * 6.2;
+          return clamp(1.0 + conv * 2.3 + pow(max(conv, 0.0), 1.55) * 2.9, 0.36, 3.6);
+        }
+
+        // Sample procedural tiled pool basin (floor + walls + lane lines + drains)
+        vec3 samplePoolBasin(vec3 hitPos, vec3 hitNormal) {
+          vec3 albedo;
+          float isFloor = abs(hitNormal.y);
+
+          if (isFloor > 0.5) {
+            vec2 tileUV = hitPos.xz * 0.85;
+            albedo = texture2D(uTileTex, tileUV).rgb;
+
+            // Classic subtle pool lane stripe running lengthwise down center
+            float laneMask = smoothstep(0.11, 0.08, abs(hitPos.z)) * smoothstep(3.85, 3.75, abs(hitPos.x));
+            float tBar = smoothstep(0.11, 0.08, abs(abs(hitPos.x) - 3.65)) * smoothstep(0.62, 0.58, abs(hitPos.z));
+            albedo = mix(albedo, vec3(0.16, 0.34, 0.62), max(laneMask, tBar) * 0.72);
+
+            // Subtle floor drain grilles
+            float d1 = length(hitPos.xz - vec2(2.6, 0.55));
+            float d2 = length(hitPos.xz - vec2(2.6, -0.55));
+            float drain = smoothstep(0.16, 0.12, min(d1, d2));
+            albedo = mix(albedo, vec3(0.45, 0.48, 0.52), drain * 0.85);
+          } else {
+            // Vertical tiled wall
+            float uCoord = abs(hitNormal.x) > 0.5 ? hitPos.z : hitPos.x;
+            if (hitPos.y > -0.26) {
+              vec2 wuv = vec2(uCoord * 0.8, (hitPos.y + 0.26) / 0.42);
+              albedo = texture2D(uWaterlineTex, wuv).rgb;
+            } else {
+              albedo = texture2D(uTileTex, vec2(uCoord, hitPos.y) * 0.85).rgb;
+            }
+          }
+
+          // Sun shadow cast by overhanging travertine coping / walls inside the pool
+          float tSunY = (-hitPos.y + 0.17) / max(uSunDir.y, 0.05);
+          vec2 sunExitXZ = hitPos.xz + uSunDir.xz * tSunY;
+          float inSunX = 1.0 - smoothstep(uPoolHalf.x - 0.12, uPoolHalf.x + 0.06, abs(sunExitXZ.x));
+          float inSunZ = 1.0 - smoothstep(uPoolHalf.y - 0.12, uPoolHalf.y + 0.06, abs(sunExitXZ.y));
+          float sunVis = inSunX * inSunZ;
+
+          // Refracted solar caustic projection onto submerged tiles
+          vec2 causticPos = hitPos.xz + uSunDir.xz * ((-hitPos.y) / max(uSunDir.y, 0.12));
+          float caustic = evalCaustic(causticPos);
+
+          float NdotL = max(dot(hitNormal, uSunDir), 0.0);
+          vec3 ambient = vec3(0.32, 0.28, 0.30);
+          // Warm ruby-tinted sunlight reaching the pool floor through cherry gel
+          vec3 sunCol = vec3(1.18, 0.62, 0.52) * (0.45 + 0.55 * caustic);
+          vec3 lit = albedo * (ambient + sunCol * NdotL * sunVis * 1.45);
+
+          // Soft ambient occlusion near wall-floor corners
+          float aoFloor = smoothstep(-uPoolDepth, -uPoolDepth + 0.35, hitPos.y);
+          float aoWall = smoothstep(0.0, 0.38, min(uPoolHalf.x - abs(hitPos.x), uPoolHalf.y - abs(hitPos.z)));
+          lit *= (0.72 + 0.28 * (isFloor > 0.5 ? aoWall : aoFloor));
+
+          return lit;
+        }
+
+        void main() {
+          vec3 N = normalize(vWorldNormal);
+          vec3 V = normalize(cameraPosition - vWorldPos);
+          vec3 L = normalize(uSunDir);
+          float NoV = max(dot(N, V), 0.001);
+
+          // 1. Snell refraction into gelatin (IOR = 1.35)
+          vec3 R_in = refract(-V, N, 1.0 / 1.35);
+          if (length(R_in) < 0.01) R_in = -V;
+
+          // 2. Ray-box intersection against submerged pool basin
+          vec3 minB = vec3(-uPoolHalf.x, -uPoolDepth, -uPoolHalf.y);
+          vec3 maxB = vec3( uPoolHalf.x,  0.40,        uPoolHalf.y);
+          vec3 invR = 1.0 / (R_in + sign(R_in + 1e-6) * 1e-6);
+          vec3 t0 = (minB - vWorldPos) * invR;
+          vec3 t1 = (maxB - vWorldPos) * invR;
+          vec3 tMax = max(t0, t1);
+          float dist = min(min(tMax.x, tMax.y), tMax.z);
+          dist = clamp(dist, 0.05, 8.5);
+
+          vec3 hitPos = vWorldPos + R_in * dist;
+          vec3 hitNormal = vec3(0.0, 1.0, 0.0);
+          float eps = 0.008;
+          if (abs(hitPos.y - minB.y) < eps) hitNormal = vec3(0.0, 1.0, 0.0);
+          else if (abs(hitPos.x - minB.x) < eps) hitNormal = vec3(1.0, 0.0, 0.0);
+          else if (abs(hitPos.x - maxB.x) < eps) hitNormal = vec3(-1.0, 0.0, 0.0);
+          else if (abs(hitPos.z - minB.z) < eps) hitNormal = vec3(0.0, 0.0, 1.0);
+          else if (abs(hitPos.z - maxB.z) < eps) hitNormal = vec3(0.0, 0.0, -1.0);
+
+          vec3 bgColor = samplePoolBasin(hitPos, hitNormal);
+
+          // 3. Beer-Lambert volumetric cherry absorption
+          // Jewel-like translucent cherry-ruby: submerged tiles stay sharp while thick depths deepen to rich garnet!
+          vec3 sigma = vec3(0.11, 1.92, 2.42);
+          float opticalDepth = min(dist * 0.82, 3.8);
+          vec3 transmittance = exp(-sigma * opticalDepth);
+
+          // Rich internal cherry scattering body glow (deep crimson shadows, vibrant cherry lit path)
+          float sunPath = clamp(0.5 + 0.5 * dot(R_in, L), 0.0, 1.0);
+          vec3 bodyGlow = mix(vec3(0.24, 0.004, 0.015), vec3(0.90, 0.018, 0.036), sunPath * 0.78 + 0.22);
+          vec3 refracted = bgColor * transmittance + bodyGlow * (1.0 - transmittance) * 0.34;
+
+          // 4. Tiny trapped micro-bubbles suspended inside the gel volume
+          vec3 bubbleAccum = vec3(0.0);
+          for (int b = 0; b < 3; b++) {
+            float dSlice = 0.28 + float(b) * 0.34;
+            vec3 bp = vWorldPos + R_in * dSlice - vec3(uShear.x * (1.0 - float(b) * 0.25), 0.0, uShear.y * (1.0 - float(b) * 0.25));
+            vec3 cell = floor(bp * 3.8);
+            vec3 f = fract(bp * 3.8) - 0.5;
+            float rnd = hash31(cell + float(b) * 19.7);
+            if (rnd > 0.87) {
+              vec3 off = vec3(
+                hash31(cell + 1.3) - 0.5,
+                hash31(cell + 5.7) - 0.5,
+                hash31(cell + 9.1) - 0.5
+              ) * 0.45;
+              float r = 0.04 + (rnd - 0.87) * 0.35;
+              float bd = length(f - off);
+              float spec = smoothstep(r, r * 0.25, bd);
+              bubbleAccum += vec3(1.0, 0.42, 0.46) * spec * 0.48 * exp(-dSlice * 0.55);
+            }
+          }
+          refracted += bubbleAccum;
+
+          // 5. Forward Subsurface Scattering (sunlight blazing THROUGH the translucent cherry gel!)
+          vec3 sssDir = normalize(L + N * 0.48);
+          float backLight = pow(max(dot(V, -sssDir), 0.0), 4.2);
+          float grazing = pow(1.0 - NoV, 1.35);
+          // Thinner crest lobes glow vivid ruby-amber when backlit
+          float crestThin = clamp(1.0 + vWorldPos.y * 2.5, 0.55, 1.95);
+          float sssAmount = backLight * (0.40 + 0.85 * grazing) * crestThin;
+          // Deep cherry-red -> glowing molten ruby-amber core where sunlight pours through
+          vec3 sssColor = mix(vec3(1.05, 0.025, 0.045), vec3(1.65, 0.22, 0.04), clamp(backLight * grazing * 1.5, 0.0, 1.0));
+          refracted += sssColor * sssAmount * 0.95;
+
+          // Side-lit edge glow on positive wave crests
+          float rimGlow = pow(1.0 - NoV, 3.0) * max(dot(N, L) * 0.5 + 0.5, 0.0);
+          refracted += vec3(0.95, 0.05, 0.09) * rimGlow * 0.24;
+
+          // 6. Crisp Fresnel sky reflection & tightly controlled wet clearcoat solar highlight
+          vec3 R_ref = reflect(-V, N);
+          vec3 skyRef = evalSky(R_ref);
+          float F0 = 0.020;
+          float fresnel = F0 + (1.0 - F0) * pow(1.0 - NoV, 4.5);
+          // Keep reflection glossy but controlled so deep cherry-red stays jewel-rich, never milky pink!
+          fresnel = clamp(fresnel * 0.72 + 0.015, 0.0, 0.56);
+
+          // Razor-sharp wet pinpoint sun glint + restrained clearcoat sheen (zero blown-out white blob!)
+          float specSharp = min(ggx(N, V, L, 0.024) * 0.011, 2.8);
+          float specBroad = min(ggx(N, V, L, 0.095) * 0.026, 0.55);
+          vec3 sunSpec = vec3(1.0, 0.95, 0.90) * (specSharp + specBroad);
+
+          vec3 col = mix(refracted, skyRef, fresnel) + sunSpec;
+
+          // Subtle meniscus rim darkening right where gel meets cobalt waterline tile
+          float edgeDist = min(uPoolHalf.x - abs(vWorldPos.x), uPoolHalf.y - abs(vWorldPos.z));
+          float edgeAO = smoothstep(0.0, 0.14, edgeDist);
+          col *= (0.76 + 0.24 * edgeAO);
+
+          gl_FragColor = vec4(col, 1.0);
+        }
+      `
+    });
+
+    const gelMesh = new THREE.Mesh(gelGeo, gelMat);
+    scene.add(gelMesh);
+
+    // -------------------------------------------------------------------------
+    // Interactive Poke / Drag on the Gel Surface (Disabled in Showcase Mode)
+    // -------------------------------------------------------------------------
+    const raycaster = new THREE.Raycaster();
+    const pointerNDC = new THREE.Vector2();
+    let isDraggingGel = false;
+    let lastDragX = 0, lastDragZ = 0;
+
+    function getGelHit(clientX, clientY) {
+      const rect = renderer.domElement.getBoundingClientRect();
+      pointerNDC.x = ((clientX - rect.left) / rect.width) * 2 - 1;
+      pointerNDC.y = -((clientY - rect.top) / rect.height) * 2 + 1;
+      raycaster.setFromCamera(pointerNDC, camera);
+      const hits = raycaster.intersectObject(gelMesh, false);
+      return hits.length > 0 ? hits[0].point : null;
+    }
+
+    if (!IS_SHOWCASE) {
+      renderer.domElement.addEventListener('pointerdown', (e) => {
+        if (e.button !== 0) return;
+        const pt = getGelHit(e.clientX, e.clientY);
+        if (pt) {
+          isDraggingGel = true;
+          controls.enabled = false;
+          lastDragX = pt.x;
+          lastDragZ = pt.z;
+          pokeGel(pt.x, pt.z, 1.35, 0.96, true);
+          e.stopPropagation();
+        }
+      });
+
+      window.addEventListener('pointermove', (e) => {
+        if (!isDraggingGel) return;
+        const pt = getGelHit(e.clientX, e.clientY);
+        if (pt) {
+          const dist = Math.hypot(pt.x - lastDragX, pt.z - lastDragZ);
+          if (dist > 0.08) {
+            pokeGel(pt.x, pt.z, Math.min(0.65, dist * 1.4), 0.78, true);
+            lastDragX = pt.x;
+            lastDragZ = pt.z;
+          }
+        }
+      });
+
+      window.addEventListener('pointerup', () => {
+        if (isDraggingGel) {
+          isDraggingGel = false;
+          controls.enabled = true;
+        }
+      });
+
+      document.getElementById('btn-drop').addEventListener('click', () => {
+        pokeGel(-1.6, 0.5, 2.2, 1.15, true);
+      });
+      document.getElementById('btn-reset').addEventListener('click', () => {
+        resetPhysics();
+      });
+    }
+
+    // -------------------------------------------------------------------------
+    // Deterministic 12-Second Showcase Choreography
+    // -------------------------------------------------------------------------
+    function smoothstep(a, b, x) {
+      const t = Math.max(0, Math.min(1, (x - a) / (b - a)));
+      return t * t * (3 - 2 * t);
+    }
+
+    function lerpV(a, b, t) {
+      return new THREE.Vector3().lerpVectors(a, b, t);
+    }
+
+    // Triggered poke flags for deterministic showcase timeline
+    const showcasePokes = [
+      { time: 0.04, x: 1.55, z: 0.45, strength: 2.65, radius: 1.12, fired: false },
+      { time: 3.95, x: -2.35, z: -0.75, strength: 2.25, radius: 1.18, fired: false },
+      { time: 7.15, x: 0.95, z: 0.25, strength: 1.85, radius: 1.25, fired: false }
+    ];
+
+    function initShowcasePreWobble() {
+      resetPhysics();
+      showcasePokes.forEach(p => { p.fired = false; });
+      // Subtle initial wave already in motion so frame 0 is lush and alive
+      pokeGel(1.55, 0.45, 1.55, 1.18, true);
+      for (let i = 0; i < 10; i++) stepPhysics(1 / 30);
+    }
+
+    function applyShowcaseCamera(t) {
+      // Phase 1 (0.0 -> 2.7s): Close, intimate angle right on a huge glossy wobble
+      const p1Pos = new THREE.Vector3(4.15, 1.18, 2.35);
+      const p1Tgt = new THREE.Vector3(0.95, -0.05, 0.12);
+
+      // Phase 2 (2.7 -> 7.6s): Pull back & up to reveal the full tiled pool + stainless ladder as wave bounces
+      const p2Pos = new THREE.Vector3(8.25, 5.45, 7.65);
+      const p2Tgt = new THREE.Vector3(-0.1, -0.18, -0.05);
+
+      // Phase 3 (7.6 -> 12.0s): Low grazing backlit finale — sun pours through the translucent cherry gel!
+      const p3Pos = new THREE.Vector3(5.25, 0.68, 3.35);
+      const p3Tgt = new THREE.Vector3(-3.6, -0.05, -1.8);
+
+      let pos, tgt;
+      if (t < 2.6) {
+        const k = smoothstep(0.0, 2.6, t);
+        pos = lerpV(p1Pos, new THREE.Vector3(4.75, 1.56, 3.05), k);
+        tgt = lerpV(p1Tgt, new THREE.Vector3(0.6, -0.08, 0.05), k);
+      } else if (t < 7.6) {
+        const k = smoothstep(2.6, 5.4, t);
+        pos = lerpV(new THREE.Vector3(4.75, 1.56, 3.05), p2Pos, k);
+        tgt = lerpV(new THREE.Vector3(0.6, -0.08, 0.05), p2Tgt, k);
+        // Subtle gentle orbit drift while admiring full pool bounce
+        const drift = smoothstep(4.8, 7.6, t);
+        pos.lerp(new THREE.Vector3(7.45, 4.15, 6.65), drift * 0.6);
+      } else {
+        const k = smoothstep(7.6, 10.2, t);
+        pos = lerpV(new THREE.Vector3(7.45, 4.15, 6.65), p3Pos, k);
+        tgt = lerpV(p2Tgt, p3Tgt, k);
+        // Final graceful low-angle glide toward the glowing backlit gel
+        const glide = smoothstep(10.0, 12.0, t);
+        pos.lerp(new THREE.Vector3(4.65, 0.56, 2.82), glide * 0.52);
+      }
+
+      camera.position.copy(pos);
+      camera.lookAt(tgt);
+    }
+
+    // -------------------------------------------------------------------------
+    // Resize Handling
+    // -------------------------------------------------------------------------
+    window.addEventListener('resize', () => {
+      camera.aspect = window.innerWidth / window.innerHeight;
+      camera.updateProjectionMatrix();
+      renderer.setSize(window.innerWidth, window.innerHeight);
+    });
+
+    // -------------------------------------------------------------------------
+    // Render Loop (Interactive + Deterministic Frame Capture API)
+    // -------------------------------------------------------------------------
+    let simTime = 0;
+
+    function renderFrame(dt) {
+      stepPhysics(dt);
+      simTime += dt;
+      syncGelGeometry();
+      gelMat.uniforms.uShear.value.set(sx, sz);
+      gelMat.uniforms.uTime.value = simTime;
+      renderer.render(scene, camera);
+    }
+
+    if (IS_SHOWCASE) {
+      initShowcasePreWobble();
+      let currentShowcaseFrame = -1;
+
+      window.__JELLO_STEP__ = (tSec) => {
+        applyShowcaseCamera(tSec);
+        syncGelGeometry();
+        gelMat.uniforms.uShear.value.set(sx, sz);
+        gelMat.uniforms.uTime.value = tSec;
+        renderer.render(scene, camera);
+      };
+
+      window.__JELLO_RENDER_FRAME__ = (frameIdx, fps) => {
+        const dt = 1.0 / fps;
+        if (frameIdx === 0 && currentShowcaseFrame !== 0) {
+          initShowcasePreWobble();
+          simTime = 0;
+        }
+        const tSec = frameIdx * dt;
+        for (const p of showcasePokes) {
+          if (!p.fired && tSec >= p.time) {
+            pokeGel(p.x, p.z, p.strength, p.radius, true);
+            p.fired = true;
+          }
+        }
+        applyShowcaseCamera(tSec);
+        if (frameIdx > 0) {
+          stepPhysics(dt);
+        }
+        syncGelGeometry();
+        gelMat.uniforms.uShear.value.set(sx, sz);
+        gelMat.uniforms.uTime.value = tSec;
+        renderer.render(scene, camera);
+        currentShowcaseFrame = frameIdx;
+        return renderer.domElement.toDataURL('image/png');
+      };
+
+      window.__JELLO_READY__ = true;
+      window.__JELLO_STEP__(0);
+    } else {
+      // Gentle welcome wobble when user first opens the interactive demo
+      pokeGel(1.2, 0.35, 1.8, 1.05, true);
+      let lastT = performance.now();
+      function animate(now) {
+        requestAnimationFrame(animate);
+        const dt = Math.min((now - lastT) / 1000, 1 / 20);
+        lastT = now;
+        controls.update();
+        renderFrame(dt);
+      }
+      requestAnimationFrame(animate);
+    }
+  </script>
+</body>
+</html>
+
